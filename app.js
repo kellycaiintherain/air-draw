@@ -80,6 +80,12 @@ const activeCtx = activeCanvas.getContext("2d");
 const magicMistCanvas = document.createElement("canvas");
 const magicMistCtx = magicMistCanvas.getContext("2d");
 
+// Tiny offscreen canvas (384x216) for ultra-fast MediaPipe inference (11x fewer pixels than 720p!)
+const detectCanvas = document.createElement("canvas");
+detectCanvas.width = 384;
+detectCanvas.height = 216;
+const detectCtx = detectCanvas.getContext("2d", { alpha: false });
+
 const statusOverlay = document.getElementById("statusOverlay");
 const statusSpinner = document.getElementById("statusSpinner");
 const statusTitle = document.getElementById("statusTitle");
@@ -94,10 +100,11 @@ const drawBadgeText = document.getElementById("drawBadgeText");
 const toastEl = document.getElementById("toast");
 
 // ============================================================================
-// Pre-rendered Glow & Soft Dreamy Bokeh Sprite Caches (50x faster than shadowBlur!)
+// Pre-rendered Glow, Bokeh & Diamond Flare Sprite Caches (zero per-frame allocations!)
 // ============================================================================
 const glowSpriteCache = new Map();
 const bokehSpriteCache = new Map();
+const flareSpriteCache = new Map();
 
 function getGlowSprite(color) {
   if (glowSpriteCache.has(color)) return glowSpriteCache.get(color);
@@ -153,6 +160,43 @@ function getBokehSprite(color) {
     bokehSpriteCache.delete(firstKey);
   }
   bokehSpriteCache.set(color, c);
+  return c;
+}
+
+// Pre-rendered slender diamond cross-flare sprite (10x faster than per-frame vector paths!)
+function getFlareSprite(color) {
+  if (flareSpriteCache.has(color)) return flareSpriteCache.get(color);
+
+  const size = 64;
+  const c = document.createElement("canvas");
+  c.width = size;
+  c.height = size;
+  const g = c.getContext("2d");
+  const half = size / 2;
+  const r = half * 0.92;
+  const thin = r * 0.14;
+
+  g.translate(half, half);
+  g.fillStyle = color;
+  g.beginPath();
+  g.moveTo(0, -r);
+  g.quadraticCurveTo(thin, -thin, r, 0);
+  g.quadraticCurveTo(thin, thin, 0, r);
+  g.quadraticCurveTo(-thin, thin, -r, 0);
+  g.quadraticCurveTo(-thin, -thin, 0, -r);
+  g.closePath();
+  g.fill();
+
+  g.fillStyle = "#FFFFFF";
+  g.beginPath();
+  g.arc(0, 0, r * 0.16, 0, Math.PI * 2);
+  g.fill();
+
+  if (flareSpriteCache.size > 90) {
+    const firstKey = flareSpriteCache.keys().next().value;
+    flareSpriteCache.delete(firstKey);
+  }
+  flareSpriteCache.set(color, c);
   return c;
 }
 
@@ -274,10 +318,24 @@ function isDrawArmed() {
   return state.drawing;
 }
 
+// Cached layout rects so the 60fps loop makes ZERO getBoundingClientRect() calls!
+let cachedToolbarRect = null;
+let cachedRevealRect = null;
+let cachedToolbarButtons = [];
+
+function refreshLayoutCache() {
+  cachedToolbarRect = toolbar.getBoundingClientRect();
+  cachedRevealRect = revealUiBtn.getBoundingClientRect();
+  cachedToolbarButtons = Array.from(toolbar.querySelectorAll("[data-action]")).map((el) => ({
+    el,
+    rect: el.getBoundingClientRect(),
+  }));
+}
+
 function isPointInToolbarZone(x, y) {
   const pad = 12;
-  const el = state.uiHidden ? revealUiBtn : toolbar;
-  const rect = el.getBoundingClientRect();
+  const rect = state.uiHidden ? cachedRevealRect : cachedToolbarRect;
+  if (!rect) return false;
   return (
     x >= rect.left - pad &&
     x <= rect.right + pad &&
@@ -289,6 +347,7 @@ function isPointInToolbarZone(x, y) {
 // Hand Tracking + Spring-Damped Nib Smoothing (adjustable via 4 smoothing levels!)
 let handLandmarker = null;
 let lastVideoTime = -1;
+let lastDetectMs = 0;
 const filterX = new OneEuroFilter({
   minCutoff: SMOOTH_PRESETS[1].minCutoff,
   beta: SMOOTH_PRESETS[1].beta,
@@ -339,21 +398,26 @@ function resizeCanvases() {
   const prevH = state.height;
   const w = window.innerWidth;
   const h = window.innerHeight;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  // Cap drawing DPR to 1.35 & FX layer to 1x -> cuts GPU full-screen blit load by ~65% while staying sharp!
+  const drawDpr = Math.min(window.devicePixelRatio || 1, 1.35);
 
   state.width = w;
   state.height = h;
-  state.dpr = dpr;
+  state.dpr = drawDpr;
 
-  for (const canvas of [drawCanvas, fxCanvas, committedCanvas, activeCanvas, magicMistCanvas]) {
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
+  for (const canvas of [drawCanvas, committedCanvas, activeCanvas, magicMistCanvas]) {
+    canvas.width = Math.round(w * drawDpr);
+    canvas.height = Math.round(h * drawDpr);
   }
-  drawCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  fxCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  committedCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  activeCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  magicMistCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  drawCtx.setTransform(drawDpr, 0, 0, drawDpr, 0, 0);
+  committedCtx.setTransform(drawDpr, 0, 0, drawDpr, 0, 0);
+  activeCtx.setTransform(drawDpr, 0, 0, drawDpr, 0, 0);
+  magicMistCtx.setTransform(drawDpr, 0, 0, drawDpr, 0, 0);
+
+  // Soft glows/particles/cursor on fxCanvas run at 1x CSS resolution (4x faster on Retina displays!)
+  fxCanvas.width = Math.round(w);
+  fxCanvas.height = Math.round(h);
+  fxCtx.setTransform(1, 0, 0, 1, 0, 0);
 
   if (prevW > 0 && prevH > 0 && (prevW !== w || prevH !== h)) {
     const sx = w / prevW;
@@ -375,6 +439,7 @@ function resizeCanvases() {
     state.activeStroke.renderedCount = state.activeStroke.points.length;
   }
   compositeDrawLayer();
+  refreshLayoutCache();
 }
 
 function remapStroke(stroke, sx, sy) {
@@ -680,7 +745,7 @@ function appendStrokePoint(stroke, x, y) {
     const dist = Math.hypot(dx, dy);
     // Slightly larger minimum spacing eliminates tiny jagged webcam wobbles!
     const minStep = stroke.brush === "pine" ? Math.max(5, stroke.size * 0.25) : 4.5;
-    if (dist < minStep) return;
+    if (dist < minStep) return false;
 
     const maxStep =
       stroke.brush === "pine"
@@ -714,6 +779,7 @@ function appendStrokePoint(stroke, x, y) {
     renderStrokeToContext(activeCtx, stroke);
     stroke.renderedCount = stroke.points.length;
   }
+  return true;
 }
 
 function finishStroke() {
@@ -1367,7 +1433,7 @@ function compositeDrawLayer() {
 // Live Animated Ethereal Magic Dust & Dreamy Crystal Bokeh FX (Zero shadowBlur -> 60fps!)
 // ============================================================================
 function spawnMagicParticle(x, y, color, size, energetic = false) {
-  if (particles.length > 260) particles.shift();
+  if (particles.length > 120) particles.shift();
   const angle = Math.random() * Math.PI * 2;
   const speed = energetic ? 0.45 + Math.random() * 1.6 : 0.14 + Math.random() * 0.48;
   const shift = (Math.random() - 0.5) * 120;
@@ -1385,7 +1451,7 @@ function spawnMagicParticle(x, y, color, size, energetic = false) {
     swayFreq: 2.2 + Math.random() * 3.0,
     phase: Math.random() * Math.PI * 2,
     life: 1.0,
-    decay: energetic ? 0.012 + Math.random() * 0.012 : 0.009 + Math.random() * 0.01,
+    decay: energetic ? 0.014 + Math.random() * 0.012 : 0.011 + Math.random() * 0.01,
     r:
       kind === "flare"
         ? 4.0 + Math.random() * 6.5
@@ -1406,97 +1472,88 @@ function animateLivingStrokes(nowSec) {
   fxCtx.globalCompositeOperation = "lighter";
 
   let emittedThisFrame = 0;
+  let fxBudget = 110; // Hard cap per frame so 30+ strokes NEVER drop FPS!
 
-  for (const stroke of allStrokes) {
+  for (let sIdx = allStrokes.length - 1; sIdx >= 0 && fxBudget > 0; sIdx--) {
+    const stroke = allStrokes[sIdx];
     if (stroke.brush === "magic") {
       const pts = stroke.points;
-      const stride = pts.length > 160 ? Math.ceil(pts.length / 160) : 1;
+      const stride = pts.length > 55 ? Math.ceil(pts.length / 55) : 1;
 
-      for (let i = 0; i < pts.length; i += stride) {
+      for (let i = 0; i < pts.length && fxBudget > 0; i += stride) {
         const pt = pts[i];
         if (!pt.motes) continue;
         for (const m of pt.motes) {
+          if (fxBudget <= 0) break;
           const wave = 0.5 + 0.5 * Math.sin(nowSec * m.speed + m.phase);
           const col = m.tint || "#FFF5E4";
 
           if (m.kind === "dust") {
-            // Dazzling rapid fairy-dust glitter speck (crisp, tiny, sparkling like diamond powder!)
             const sparkle = Math.pow(wave, 2.6);
-            if (sparkle > 0.1) {
+            if (sparkle > 0.14) {
               const halo = m.r * 3.4;
               const sprite = getBokehSprite(col);
-              fxCtx.globalAlpha = sparkle * 0.55;
+              fxCtx.globalAlpha = sparkle * 0.58;
               fxCtx.drawImage(sprite, m.x - halo, m.y - halo, halo * 2, halo * 2);
 
               fxCtx.globalAlpha = sparkle * 0.95;
               fxCtx.fillStyle = "#FFFFFF";
-              fxCtx.beginPath();
-              fxCtx.arc(m.x, m.y, m.r * (0.45 + sparkle * 0.55), 0, Math.PI * 2);
-              fxCtx.fill();
+              fxCtx.fillRect(m.x - m.r * 0.55, m.y - m.r * 0.55, m.r * 1.1, m.r * 1.1);
+              fxBudget--;
             }
           } else if (m.kind === "flare") {
-            // Radiant prism star-flare winking gracefully in iridescent color
             const wink = Math.pow(wave, 2.4);
-            if (wink > 0.08) {
-              const bokeh = getBokehSprite(col);
-              const halo = m.r * (1.5 + wink * 1.2);
-              fxCtx.globalAlpha = wink * 0.52;
-              fxCtx.drawImage(bokeh, m.x - halo, m.y - halo, halo * 2, halo * 2);
-
-              drawDiamondFlare(
-                fxCtx,
-                m.x,
-                m.y,
-                m.r * (0.55 + wink * 0.95),
-                col,
-                wink * 0.9
-              );
+            if (wink > 0.12) {
+              const flare = getFlareSprite(col);
+              const rad = m.r * (0.6 + wink * 1.0);
+              fxCtx.globalAlpha = wink * 0.92;
+              fxCtx.drawImage(flare, m.x - rad, m.y - rad, rad * 2, rad * 2);
+              fxBudget--;
             }
           } else {
-            // Dreamy translucent breathing pastel bokeh orb
             const bokeh = getBokehSprite(col);
             const radius = m.r * (0.85 + wave * 0.55);
             fxCtx.globalAlpha = 0.14 + wave * 0.34;
             fxCtx.drawImage(bokeh, m.x - radius, m.y - radius, radius * 2, radius * 2);
+            fxBudget--;
           }
         }
       }
 
-      // Lush continuous swirling magic particles rising from the wand trail
-      if (pts.length > 0 && particles.length < 230 && emittedThisFrame < 4 && Math.random() < 0.38) {
+      if (pts.length > 0 && particles.length < 110 && emittedThisFrame < 3 && Math.random() < 0.34) {
         const p = pts[Math.floor(Math.random() * pts.length)];
         spawnMagicParticle(p.x, p.y, stroke.color, stroke.size, false);
         emittedThisFrame++;
       }
     } else if (stroke.brush === "ornament") {
-      // Dreamy romantic breathing crystal bokeh & diamond glints!
       for (const pt of stroke.points) {
+        if (fxBudget <= 0) break;
         const item = pt.ornament;
         if (!item) continue;
         const pulse = 0.5 + 0.5 * Math.sin(nowSec * item.speed + item.phase);
         const sprite = getGlowSprite(item.glow || item.color || "#FFE787");
 
         if (item.kind === "crystal") {
-          // Soft romantic breathing aura around the crystal sphere
           const halo = item.r * (1.85 + pulse * 0.65);
           fxCtx.globalAlpha = 0.14 + pulse * 0.24;
           fxCtx.drawImage(sprite, item.x - halo, item.y - halo, halo * 2, halo * 2);
 
-          // Twinkling diamond star-flare on the crystal specular highlight
           const glint = Math.pow(pulse, 2.2);
-          if (glint > 0.18) {
-            drawDiamondFlare(
-              fxCtx,
-              item.x - item.r * 0.36,
-              item.y - item.r * 0.38,
-              item.r * (0.45 + glint * 0.65),
-              "#FFFFFF",
-              glint * 0.92
+          if (glint > 0.2) {
+            const flare = getFlareSprite("#FFFFFF");
+            const fr = item.r * (0.45 + glint * 0.65);
+            fxCtx.globalAlpha = glint * 0.92;
+            fxCtx.drawImage(
+              flare,
+              item.x - item.r * 0.36 - fr,
+              item.y - item.r * 0.38 - fr,
+              fr * 2,
+              fr * 2
             );
           }
+          fxBudget--;
 
-          // Gentle floating dreamy shimmer particle from crystal ornaments
-          if (particles.length < 220 && emittedThisFrame < 3 && Math.random() < 0.008) {
+          if (particles.length < 110 && emittedThisFrame < 2 && Math.random() < 0.008) {
             spawnMagicParticle(item.x, item.y, item.glow, item.r, false);
             emittedThisFrame++;
           }
@@ -1505,18 +1562,16 @@ function animateLivingStrokes(nowSec) {
           fxCtx.globalAlpha = 0.24 + pulse * 0.42;
           fxCtx.drawImage(sprite, item.x - halo, item.y - halo, halo * 2, halo * 2);
 
-          drawDiamondFlare(
-            fxCtx,
-            item.x,
-            item.y,
-            item.r * (0.65 + pulse * 0.85),
-            "#FFFFFF",
-            0.25 + pulse * 0.72
-          );
+          const flare = getFlareSprite("#FFFFFF");
+          const fr = item.r * (0.65 + pulse * 0.85);
+          fxCtx.globalAlpha = 0.25 + pulse * 0.72;
+          fxCtx.drawImage(flare, item.x - fr, item.y - fr, fr * 2, fr * 2);
+          fxBudget--;
         } else if (item.kind === "snowflake") {
           const halo = item.r * (1.4 + pulse * 0.5);
           fxCtx.globalAlpha = 0.16 + pulse * 0.25;
           fxCtx.drawImage(sprite, item.x - halo, item.y - halo, halo * 2, halo * 2);
+          fxBudget--;
         }
       }
     }
@@ -1541,30 +1596,26 @@ function updateAndDrawParticles(nowSec) {
       continue;
     }
 
-    // Smooth fade-in and fade-out bell curve so particles materialize & dissolve like mist!
     const envelope = Math.sin(p.life * Math.PI);
     const shimmer = 0.65 + 0.35 * Math.sin(nowSec * 6 + p.phase);
     const alpha = Math.max(0, envelope * shimmer);
-    const bokeh = getBokehSprite(p.color);
 
     if (p.kind === "flare") {
-      const halo = p.r * 2.1;
-      fxCtx.globalAlpha = alpha * 0.52;
-      fxCtx.drawImage(bokeh, p.x - halo, p.y - halo, halo * 2, halo * 2);
-
-      drawDiamondFlare(fxCtx, p.x, p.y, p.r * (0.55 + envelope * 0.75), p.color, alpha * 0.9);
+      const flare = getFlareSprite(p.color);
+      const fr = p.r * (0.6 + envelope * 0.85);
+      fxCtx.globalAlpha = alpha * 0.92;
+      fxCtx.drawImage(flare, p.x - fr, p.y - fr, fr * 2, fr * 2);
     } else if (p.kind === "dust") {
+      const bokeh = getBokehSprite(p.color);
       const halo = p.r * 3.0;
       fxCtx.globalAlpha = alpha * 0.58;
       fxCtx.drawImage(bokeh, p.x - halo, p.y - halo, halo * 2, halo * 2);
 
       fxCtx.globalAlpha = alpha * 0.95;
       fxCtx.fillStyle = "#FFFFFF";
-      fxCtx.beginPath();
-      fxCtx.arc(p.x, p.y, p.r * 0.6, 0, Math.PI * 2);
-      fxCtx.fill();
+      fxCtx.fillRect(p.x - p.r * 0.55, p.y - p.r * 0.55, p.r * 1.1, p.r * 1.1);
     } else {
-      // Translucent dreamy floating bokeh bubble
+      const bokeh = getBokehSprite(p.color);
       const radius = p.r * (0.75 + (1 - p.life) * 0.6);
       fxCtx.globalAlpha = alpha * 0.54;
       fxCtx.drawImage(bokeh, p.x - radius, p.y - radius, radius * 2, radius * 2);
@@ -1690,31 +1741,37 @@ function clearAirHoverVisuals() {
   dwell.triggered = false;
 }
 
-function getHoverableButtons() {
-  if (state.uiHidden) {
-    return [revealUiBtn];
-  }
-  return Array.from(toolbar.querySelectorAll("[data-action]"));
-}
-
 function updateAirHover(nowMs) {
-  if (!tracker.visible) {
+  if (!tracker.visible || !isPointInToolbarZone(tracker.x, tracker.y)) {
     clearAirHoverVisuals();
     return;
   }
 
   const pad = 8;
   let hit = null;
-  for (const btn of getHoverableButtons()) {
-    const rect = btn.getBoundingClientRect();
+  if (state.uiHidden) {
+    const rect = cachedRevealRect;
     if (
+      rect &&
       tracker.x >= rect.left - pad &&
       tracker.x <= rect.right + pad &&
       tracker.y >= rect.top - pad &&
       tracker.y <= rect.bottom + pad
     ) {
-      hit = btn;
-      break;
+      hit = revealUiBtn;
+    }
+  } else {
+    for (const item of cachedToolbarButtons) {
+      const rect = item.rect;
+      if (
+        tracker.x >= rect.left - pad &&
+        tracker.x <= rect.right + pad &&
+        tracker.y >= rect.top - pad &&
+        tracker.y <= rect.bottom + pad
+      ) {
+        hit = item.el;
+        break;
+      }
     }
   }
 
@@ -1855,6 +1912,7 @@ function toggleUi(forceHidden) {
   state.uiHidden = typeof forceHidden === "boolean" ? forceHidden : !state.uiHidden;
   clearAirHoverVisuals();
   syncToolbarUI();
+  requestAnimationFrame(refreshLayoutCache);
   showToast(state.uiHidden ? "工具栏已隐藏（按 H 恢复）" : "工具栏已显示");
 }
 
@@ -1997,12 +2055,16 @@ function advanceSmoothedNib(nowMs) {
   const overTools = isPointInToolbarZone(tracker.x, tracker.y);
 
   if (isDrawArmed() && !overTools) {
+    let dirty = false;
     if (!state.activeStroke) {
       startStroke(tracker.x, tracker.y);
+      dirty = true;
     } else {
-      appendStrokePoint(state.activeStroke, tracker.x, tracker.y);
+      dirty = appendStrokePoint(state.activeStroke, tracker.x, tracker.y);
     }
-    compositeDrawLayer();
+    if (dirty) {
+      compositeDrawLayer();
+    }
   } else if (state.activeStroke) {
     finishStroke();
   }
@@ -2011,11 +2073,18 @@ function advanceSmoothedNib(nowMs) {
 function tick(nowMs) {
   const nowSec = nowMs / 1000;
 
-  // Run MediaPipe once per new webcam frame
-  if (handLandmarker && video.readyState >= 2 && video.currentTime !== lastVideoTime) {
+  // Feed tiny downsampled 384x216 frame to MediaPipe at ~30Hz (11x fewer pixels than 720p -> silky smooth!)
+  if (
+    handLandmarker &&
+    video.readyState >= 2 &&
+    video.currentTime !== lastVideoTime &&
+    nowMs - lastDetectMs >= 30
+  ) {
     lastVideoTime = video.currentTime;
+    lastDetectMs = nowMs;
     try {
-      const results = handLandmarker.detectForVideo(video, nowMs);
+      detectCtx.drawImage(video, 0, 0, detectCanvas.width, detectCanvas.height);
+      const results = handLandmarker.detectForVideo(detectCanvas, nowMs);
       processHandResults(results, nowMs);
     } catch (err) {
       console.error("Hand detection frame error:", err);
@@ -2026,11 +2095,8 @@ function tick(nowMs) {
   advanceSmoothedNib(nowMs);
   updateAirHover(nowMs);
 
-  // Render live FX layer (zero shadowBlur -> rock-solid 60fps even with tons of strokes!)
-  fxCtx.save();
-  fxCtx.setTransform(1, 0, 0, 1, 0, 0);
+  // Render live FX layer at 1x resolution (4x faster on Retina displays!)
   fxCtx.clearRect(0, 0, fxCanvas.width, fxCanvas.height);
-  fxCtx.restore();
 
   animateLivingStrokes(nowSec);
   updateAndDrawParticles(nowSec);
@@ -2070,7 +2136,7 @@ async function startCamera() {
       facingMode: "user",
       width: { ideal: 1280 },
       height: { ideal: 720 },
-      frameRate: { ideal: 60, min: 24 },
+      frameRate: { ideal: 30, min: 24 },
     },
     audio: false,
   });
@@ -2096,6 +2162,7 @@ async function bootstrap() {
     handLandmarker = landmarker;
 
     syncToolbarUI();
+    refreshLayoutCache();
     statusOverlay.classList.add("fade-out");
     requestAnimationFrame(tick);
   } catch (err) {

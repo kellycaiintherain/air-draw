@@ -149,9 +149,9 @@ html, body {
   gap: 7px;
   padding: 7px 11px;
   border-radius: 22px;
-  background: rgba(16, 16, 22, 0.56);
-  backdrop-filter: blur(18px) saturate(160%);
-  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  background: rgba(16, 16, 22, 0.62);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 10px 32px rgba(0, 0, 0, 0.28);
   transition: opacity 0.28s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
