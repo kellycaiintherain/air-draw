@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AirDraw · 隔空画板</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main id="stage" class="stage">
+    <!-- Layer 0: Fullscreen mirrored raw webcam feed -->
+    <video id="webcam" autoplay playsinline muted></video>
+
+    <!-- Layer 1: Persistent AR drawing canvas -->
+    <canvas id="drawCanvas"></canvas>
+
+    <!-- Layer 2: Live FX (animated magic particles, twinkling ornaments, fingertip cursor ring) -->
+    <canvas id="fxCanvas"></canvas>
+
+    <!-- Startup / Camera Permission Overlay -->
+    <div id="statusOverlay" class="status-overlay">
+      <div class="status-card">
+        <div class="status-spinner" id="statusSpinner"></div>
+        <h1 class="status-title" id="statusTitle">正在启动隔空画板…</h1>
+        <p class="status-desc" id="statusDesc">正在加载本地手势识别模型并请求摄像头权限</p>
+        <button id="retryBtn" class="retry-btn hidden" type="button">重新启用摄像头</button>
+      </div>
+    </div>
+
+    <!-- Top Floating Glass Toolbar -->
+    <header id="toolbar" class="toolbar" aria-label="画板工具栏">
+      <!-- Brushes -->
+      <div class="tool-group" role="group" aria-label="笔刷选择">
+        <button class="tool-btn active" data-action="brush" data-value="marker" data-dwell="420" title="实心马克笔 (1)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>
+          </svg>
+          <span class="btn-label">马克</span>
+        </button>
+        <button class="tool-btn" data-action="brush" data-value="neon" data-dwell="420" title="霓虹发光笔 (2)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8Z"/>
+          </svg>
+          <span class="btn-label">霓虹</span>
+        </button>
+        <button class="tool-btn" data-action="brush" data-value="rainbow" data-dwell="420" title="彩虹渐变笔 (3)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 17a10 10 0 0 0-20 0"/>
+            <path d="M6 17a6 6 0 0 1 12 0"/>
+            <path d="M10 17a2 2 0 0 1 4 0"/>
+          </svg>
+          <span class="btn-label">彩虹</span>
+        </button>
+        <button class="tool-btn" data-action="brush" data-value="magic" data-dwell="420" title="动态魔法粒子笔 (4)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+          </svg>
+          <span class="btn-label">魔法</span>
+        </button>
+        <button class="tool-btn pine-btn" data-action="brush" data-value="pine" data-dwell="420" title="圣诞树毛茸茸松针笔 (5)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2 7 9h3l-4 6h4l-5 6h14l-5-6h4l-4-6h3L12 2Z"/>
+            <path d="M12 21v1"/>
+          </svg>
+          <span class="btn-label">圣诞松</span>
+        </button>
+        <button class="tool-btn ornament-btn" data-action="brush" data-value="ornament" data-dwell="420" title="随机星星灯球装饰笔 (6)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="14" r="7"/>
+            <path d="M10 7V5a2 2 0 0 1 4 0v2"/>
+            <path d="M9 14c1.5-1 4.5-1 6 0"/>
+            <path d="M12 10.5v.01"/>
+          </svg>
+          <span class="btn-label">装饰</span>
+        </button>
+        <button class="tool-btn" data-action="brush" data-value="eraser" data-dwell="420" title="橡皮擦 (7)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/>
+            <path d="M22 21H7"/>
+            <path d="m5 11 9 9"/>
+          </svg>
+          <span class="btn-label">橡皮</span>
+        </button>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Colors -->
+      <div class="tool-group color-group" role="group" aria-label="颜色选择">
+        <button class="color-btn active" data-action="color" data-value="#FFFFFF" data-dwell="380" style="--swatch:#FFFFFF" title="纯白"></button>
+        <button class="color-btn" data-action="color" data-value="#FF3B5C" data-dwell="380" style="--swatch:#FF3B5C" title="珊瑚红"></button>
+        <button class="color-btn" data-action="color" data-value="#FF8A00" data-dwell="380" style="--swatch:#FF8A00" title="活力橙"></button>
+        <button class="color-btn" data-action="color" data-value="#FFE600" data-dwell="380" style="--swatch:#FFE600" title="明亮黄"></button>
+        <button class="color-btn" data-action="color" data-value="#2EE66B" data-dwell="380" style="--swatch:#2EE66B" title="荧光绿"></button>
+        <button class="color-btn" data-action="color" data-value="#29B6FF" data-dwell="380" style="--swatch:#29B6FF" title="冰川蓝"></button>
+        <button class="color-btn" data-action="color" data-value="#A855F7" data-dwell="380" style="--swatch:#A855F7" title="电光紫"></button>
+        <button class="color-btn" data-action="color" data-value="#18181B" data-dwell="380" style="--swatch:#18181B" title="炭黑"></button>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Brush Sizes (5 levels: sm, md, lg, xl, xxl) -->
+      <div class="tool-group size-group" role="group" aria-label="粗细选择">
+        <button class="size-btn" data-action="size" data-value="6" data-dwell="380" title="细 ([)">
+          <span class="size-dot s-1"></span>
+        </button>
+        <button class="size-btn active" data-action="size" data-value="12" data-dwell="380" title="中">
+          <span class="size-dot s-2"></span>
+        </button>
+        <button class="size-btn" data-action="size" data-value="22" data-dwell="380" title="粗">
+          <span class="size-dot s-3"></span>
+        </button>
+        <button class="size-btn" data-action="size" data-value="36" data-dwell="380" title="更大">
+          <span class="size-dot s-4"></span>
+        </button>
+        <button class="size-btn" data-action="size" data-value="54" data-dwell="380" title="超粗 (])">
+          <span class="size-dot s-5"></span>
+        </button>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Smoothing Levels (4 levels: 0=无, 1=轻, 2=中, 3=强) -->
+      <div class="tool-group smooth-group" role="group" aria-label="平滑度选择">
+        <span class="group-tag" title="画笔平滑度 (按 S 切换)">平滑</span>
+        <button class="smooth-btn" data-action="smooth" data-value="0" data-dwell="380" title="平滑：极轻跟手 (S)">无</button>
+        <button class="smooth-btn active" data-action="smooth" data-value="1" data-dwell="380" title="平滑：轻度（默认）">轻</button>
+        <button class="smooth-btn" data-action="smooth" data-value="2" data-dwell="380" title="平滑：标准顺滑">中</button>
+        <button class="smooth-btn" data-action="smooth" data-value="3" data-dwell="380" title="平滑：强力稳笔">强</button>
+      </div>
+
+      <div class="divider"></div>
+
+      <!-- Actions: Undo, Clear, Hide -->
+      <div class="tool-group action-group" role="group" aria-label="画布操作">
+        <button class="tool-btn" data-action="undo" data-dwell="500" title="撤销上一笔 (Z)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 14 4 9l5-5"/>
+            <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>
+          </svg>
+          <span class="btn-label">撤销</span>
+        </button>
+        <button class="tool-btn danger-btn" data-action="clear" data-dwell="720" title="清空画布 (C)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 6h18"/>
+            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/>
+            <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>
+          </svg>
+          <span class="btn-label">清屏</span>
+        </button>
+        <button class="tool-btn" data-action="hide-ui" data-dwell="500" title="隐藏工具栏 (H)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/>
+            <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/>
+            <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/>
+            <line x1="2" x2="22" y1="2" y2="22"/>
+          </svg>
+          <span class="btn-label">隐藏</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Minimal Reveal Pill when Toolbar is Hidden -->
+    <button id="revealUiBtn" class="reveal-pill hidden" data-action="show-ui" data-dwell="450" title="显示工具栏 (H)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/>
+        <circle cx="12" cy="12" r="3"/>
+      </svg>
+      <span>工具栏 · H</span>
+    </button>
+
+    <!-- Bottom-left tiny live pen-state indicator -->
+    <div id="drawBadge" class="draw-badge">
+      <span class="draw-badge-dot"></span>
+      <span id="drawBadgeText">按 Space 落笔</span>
+    </div>
+
+    <!-- Subtle Bottom-Right Shortcut Whisper -->
+    <footer id="hintBar" class="hint-bar">
+      <span>Space 落笔/停笔</span>
+      <span class="dot">·</span>
+      <span>1-7 切笔刷</span>
+      <span class="dot">·</span>
+      <span>S 切平滑</span>
+      <span class="dot">·</span>
+      <span>Z 撤销 · C 清屏 · H 隐藏</span>
+    </footer>
+
+    <!-- Ephemeral Toast Feedback -->
+    <div id="toast" class="toast" aria-live="polite"></div>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
